@@ -239,31 +239,51 @@ def register():
     return render_template("auth/register.html")
 
 
+
 def handle_login(role, template):
     if request.method == "POST":
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "")
 
-        if not username or len(username) > 50 or not 1 <= len(password) <= 128:
-            flash("Tên đăng nhập hoặc mật khẩu không đúng.", "error")
-            return render_template(template), 400
+        # Trang dang nhap tuong ung voi tung vai tro
+        login_endpoint = (
+            "auth.admin_login"
+            if role == "admin"
+            else "auth.login"
+        )
 
+        # Kiem tra du lieu dau vao
+        if (
+            not username
+            or len(username) > 50
+            or not 1 <= len(password) <= 128
+        ):
+            flash("Tên đăng nhập hoặc mật khẩu không đúng.", "error")
+            return redirect(url_for(login_endpoint), code=303)
+
+        # Tim tai khoan
         try:
             account = find_account(role, username=username)
         except pyodbc.Error:
             current_app.logger.error("Loi SQL khi dang nhap.")
-            flash("Chưa thể đăng nhập. Bạn thử lại sau nhé.", "error")
-            return render_template(template), 503
+            flash(
+                "Chưa thể đăng nhập. Bạn thử lại sau nhé.",
+                "error",
+            )
+            return redirect(url_for(login_endpoint), code=303)
 
+        # Kiem tra tai khoan va mat khau
         if (
             account is None
             or not account["active"]
-            or not password_matches(account["password_hash"], password)
+            or not password_matches(
+                account["password_hash"], password
+            )
         ):
             flash("Tên đăng nhập hoặc mật khẩu không đúng.", "error")
-            return render_template(template), 401
+            return redirect(url_for(login_endpoint), code=303)
 
-        # Xóa phiên cũ trước khi tạo phiên mới.
+        # Dang nhap thanh cong: giu nguyen co che session
         session.clear()
         session["account_id"] = account["id"]
         session["role"] = role
@@ -272,13 +292,12 @@ def handle_login(role, template):
         ).hexdigest()
         session.permanent = True
 
+        # Chuyen huong theo vai tro
         if role == "admin":
-
             return redirect(
-                url_for(
-            "admin_dashboard.index"
-        )
-    )
+                url_for("admin_dashboard.index")
+            )
+
         return redirect(url_for("home.index"))
 
     return render_template(template)
@@ -493,7 +512,10 @@ def forgot_password():
 
         if not valid_email(email):
             flash("Bạn hãy nhập email hợp lệ.", "error")
-            return render_template("auth/forgot_password.html"), 400
+            return redirect(
+                url_for("auth.forgot_password"),
+                code=303
+            )
 
         try:
             issued = issue_reset_token(email)
@@ -524,7 +546,7 @@ def forgot_password():
 
         # Cùng thông báo cho email tồn tại và không tồn tại.
         flash(RESET_REQUEST_MESSAGE, "info")
-        return redirect(url_for("auth.forgot_password"))
+        return redirect(url_for("auth.forgot_password"), code=303)
 
     return render_template("auth/forgot_password.html")
 

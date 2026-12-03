@@ -26,7 +26,7 @@ class Config:
     MAIL_PASSWORD = os.getenv("MAIL_PASSWORD", "")
     APP_BASE_URL = os.getenv(
         "APP_BASE_URL",
-        "http://127.0.0.1:5000",
+        "https://hoc.nguyenthilinhk58.id.vn"
     ).rstrip("/")
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"

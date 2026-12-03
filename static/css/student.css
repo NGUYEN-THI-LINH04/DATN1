@@ -4992,13 +4992,12 @@ button.sidebar-item {
 /* =========================================================
    BACK
 ========================================================= */
-/* ==========================================
-   MOC HAN - MAT SAU FLASHCARD CAN DOI
-========================================== */
+
+/* MAT SAU FLASHCARD - CAN DOI CO CHU */
 
 .vocab-back-hanzi {
     color: #292521;
-    font-size: 56px;
+    font-size: 52px;
     font-weight: 900;
     line-height: 1.2;
     text-align: center;
@@ -5007,46 +5006,49 @@ button.sidebar-item {
 .vocab-back-pinyin {
     margin-top: 8px;
     color: #c53b34;
-    font-size: 25px;
+    font-size: 24px;
     font-weight: 800;
-    line-height: 1.35;
+    line-height: 1.3;
     text-align: center;
 }
 
 .vocab-back-meaning {
-    margin-top: 9px;
+    margin-top: 8px;
     color: #3d3731;
-    font-size: 24px;
+    font-size: 23px;
     font-weight: 800;
     line-height: 1.4;
     text-align: center;
-    overflow-wrap: anywhere;
 }
 
-/* Cau vi du - khong tran xuong nut */
 .vocab-back-example {
     display: block;
     width: fit-content;
-    max-width: 94%;
-    max-height: 135px;
+    max-width: 92%;
+    max-height: 120px;
 
-    margin-top: 14px;
+    margin-top: 12px;
     padding: 10px 14px;
 
     border-left: 5px solid var(--mh-yellow);
-    border-radius: 4px;
-
     background: rgba(255, 249, 239, 0.82);
     color: #51453a;
 
-    font-size: 19px;
+    font-size: 18px;
     font-weight: 600;
     line-height: 1.5;
+    text-align: center;
 
-    text-align: left;
     white-space: normal;
     overflow-wrap: anywhere;
     overflow-y: auto;
+}
+
+.vocab-card-back {
+    justify-content: safe center;
+    padding: 16px 20px;
+    overflow-y: auto;
+    overflow-x: hidden;
 }
 
 /* Dam bao noi dung mat sau khong tran ra khoi the */
