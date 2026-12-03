@@ -4992,61 +4992,89 @@ button.sidebar-item {
 /* =========================================================
    BACK
 ========================================================= */
-
-
 /* ==========================================
-   MAT SAU FLASHCARD - MOC HAN
+   MOC HAN - MAT SAU FLASHCARD CAN DOI
 ========================================== */
 
-/* Chu Han */
 .vocab-back-hanzi {
     color: #292521;
-    font-size: 76px;
+    font-size: 56px;
     font-weight: 900;
-    line-height: 1.15;
+    line-height: 1.2;
     text-align: center;
 }
 
-/* Pinyin */
 .vocab-back-pinyin {
-    margin-top: 25px;
+    margin-top: 8px;
     color: #c53b34;
-    font-size: 36px;
-    font-weight: 900;
-    line-height: 1.4;
+    font-size: 25px;
+    font-weight: 800;
+    line-height: 1.35;
     text-align: center;
 }
 
-/* Nghia tieng Viet */
 .vocab-back-meaning {
-    margin-top: 25px;
+    margin-top: 9px;
     color: #3d3731;
-    font-size: 34px;
+    font-size: 24px;
     font-weight: 800;
     line-height: 1.4;
     text-align: center;
+    overflow-wrap: anywhere;
 }
 
-/* Cau vi du */
+/* Cau vi du - khong tran xuong nut */
 .vocab-back-example {
     display: block;
     width: fit-content;
-    max-width: 95%;
+    max-width: 94%;
+    max-height: 135px;
 
-    margin-top: 50px;
-    padding: 14px 22px;
+    margin-top: 14px;
+    padding: 10px 14px;
 
     border-left: 5px solid var(--mh-yellow);
-    background: rgba(255, 249, 239, 0.82);
+    border-radius: 4px;
 
+    background: rgba(255, 249, 239, 0.82);
     color: #51453a;
-    font-size: 40px;
-    font-weight: 700;
+
+    font-size: 19px;
+    font-weight: 600;
     line-height: 1.5;
 
-    text-align: center;
+    text-align: left;
     white-space: normal;
     overflow-wrap: anywhere;
+    overflow-y: auto;
+}
+
+/* Dam bao noi dung mat sau khong tran ra khoi the */
+.vocab-card-back {
+    justify-content: safe center;
+    padding: 20px 22px;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+@media (max-width: 650px) {
+    .vocab-back-hanzi {
+        font-size: 46px;
+    }
+
+    .vocab-back-pinyin {
+        font-size: 22px;
+    }
+
+    .vocab-back-meaning {
+        font-size: 21px;
+    }
+
+    .vocab-back-example {
+        font-size: 16px;
+        max-height: 120px;
+        padding: 9px 12px;
+    }
 }
 
 /* =========================================================
