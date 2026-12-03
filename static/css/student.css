@@ -4993,55 +4993,61 @@ button.sidebar-item {
    BACK
 ========================================================= */
 
+
+/* ==========================================
+   MAT SAU FLASHCARD - MOC HAN
+========================================== */
+
+/* Chu Han */
 .vocab-back-hanzi {
     color: #292521;
-
-    font-size: 42px;
+    font-size: 76px;
     font-weight: 900;
+    line-height: 1.15;
+    text-align: center;
 }
 
-
+/* Pinyin */
 .vocab-back-pinyin {
-    margin-top: 5px;
-
+    margin-top: 25px;
     color: #c53b34;
-
-    font-size: 17px;
+    font-size: 36px;
     font-weight: 900;
+    line-height: 1.4;
+    text-align: center;
 }
 
-
+/* Nghia tieng Viet */
 .vocab-back-meaning {
-    margin-top: 8px;
-
+    margin-top: 25px;
     color: #3d3731;
-
-    font-size: 16px;
+    font-size: 34px;
     font-weight: 800;
+    line-height: 1.4;
+    text-align: center;
 }
 
-
+/* Cau vi du */
 .vocab-back-example {
-    max-width: 650px;
+    display: block;
+    width: fit-content;
+    max-width: 95%;
 
-    margin-top: 18px;
+    margin-top: 50px;
+    padding: 14px 22px;
 
-    padding:
-        10px
-        14px;
+    border-left: 5px solid var(--mh-yellow);
+    background: rgba(255, 249, 239, 0.82);
 
-    border-left:
-        4px solid
-        var(--mh-yellow);
+    color: #51453a;
+    font-size: 40px;
+    font-weight: 700;
+    line-height: 1.5;
 
-    background:
-        rgba(255,249,239,.72);
-
-    color: #71665d;
-
-    font-size: 10px;
+    text-align: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
-
 
 /* =========================================================
    CONTROLS
@@ -13211,3 +13217,4 @@ body.review-modal-open {
         width: 100%;
     }
 }
+
