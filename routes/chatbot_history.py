@@ -503,7 +503,7 @@ def get_recent_messages(
         conversation_id
     )
 
-    limit = max(1, min(int(limit), 20))
+    limit = max(1, min(int(limit), 60))
 
     with closing(get_connection()) as conn:
         with closing(conn.cursor()) as cursor:

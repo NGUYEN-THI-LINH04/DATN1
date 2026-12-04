@@ -193,14 +193,41 @@ def call_ollama(
     return clean_answer(message.get('content', ''))
 
 
+def dialogue_wants_pinyin(text):
+    text = str(text or '').lower()
+
+    if re.search(
+        r'(?:không\s+(?:(?:cần|muốn|kèm|thêm|có)\s+)?|bỏ\s+)pinyin',
+        text
+    ):
+        return False
+
+    return bool(re.search(
+        r'(?:kèm|thêm|và|có(?:\s+cả)?)\s+pinyin\b',
+        text
+    ))
+
+
+
+
 def find_dialogue_instruction(question, previous_messages):
     current = str(question or '').strip().lower()
 
     if any(p in current for p in DIALOGUE_STOP_PHRASES):
         return None
 
+    
+    # Ưu tiên yêu cầu nhập vai có kèm Pinyin.
+    if (
+        current.startswith(DIALOGUE_START_PHRASES)
+        and dialogue_wants_pinyin(current)
+    ):
+        return str(question or '').strip()[:700]
+
+    # Giữ nguyên nhận diện yêu cầu học kiến thức.
     if any(p in current for p in STUDY_REQUEST_PHRASES):
         return None
+
 
     history = list(previous_messages)
     history.append({
@@ -366,19 +393,34 @@ def filter_dialogue_answer(raw_answer):
     return '\n'.join(selected).strip()
 
 
+
 def is_dialogue_echo(question, answer):
     question_hanzi = ''.join(
         HANZI_GROUP_PATTERN.findall(question)
     )
+
     answer_hanzi = ''.join(
         HANZI_GROUP_PATTERN.findall(answer)
     )
+
+    # Cho phep dap lai loi chao, cam on va tam biet.
+    if question_hanzi == answer_hanzi:
+        if question_hanzi in {
+            '你好', '您好', '早上好', '上午好',
+            '下午好', '晚上好', '晚安',
+            '谢谢', '谢谢你', '谢谢您',
+            '再见', '谢谢再见',
+            '谢谢你再见', '谢谢您再见',
+            '明天见', '下次见'
+        }:
+            return False
 
     return bool(
         question_hanzi
         and answer_hanzi
         and question_hanzi == answer_hanzi
     )
+
 
 
 def valid_dialogue_reply(
@@ -1316,6 +1358,32 @@ def generate_dialogue_reply(
         ''
     )
 
+
+    # Cau xac nhan ngan sau mot cau hoi cua AI.
+    short_confirmation = (
+        re.sub(
+            r'[\s，。！？、,.!?]+',
+            '',
+            current_question
+        )
+        in {
+            '对', '对的', '是', '是的',
+            '没错', '嗯', '好', '好的', '可以'
+        }
+        and bool(
+            re.search(r'[？?]\s*$', previous_ai)
+        )
+    )
+
+    if short_confirmation:
+        messages[0]['content'] += (
+            '\n学生已经确认了你上一轮的问题。'
+            '请先简短确认，然后继续当前场景的下一步。'
+            '不要再次提出已经得到回答的问题。'
+        )
+
+        system_prompt = messages[0]['content']
+
     # =====================================================
     # 11. KIỂM TRA CÁC LỖI ĐÃ XÁC NHẬN
     #
@@ -1365,28 +1433,37 @@ def generate_dialogue_reply(
                 '问题已经很明确，不要让学生重说'
             )
 
-        # Không lặp lại câu trả lời trước.
-        if previous_ai:
+        
+        # Chi chan lap cau khi nguoi hoc da doi cau hoi.
+        previous_user = next(
+            (
+                item['content']
+                for item in reversed(history)
+                if item['role'] == 'user'
+            ),
+            ''
+        )
 
-            normalized_current = re.sub(
+        def normalize_turn(value):
+            return re.sub(
                 r'[\s，。！？、,.!?]+',
                 '',
-                text
+                str(value or '')
+            ).lower()
+
+        if (
+            previous_ai
+            and previous_user
+            and history[-1]['role'] == 'assistant'
+            and normalize_turn(current_question)
+            != normalize_turn(previous_user)
+            and normalize_turn(text)
+            == normalize_turn(previous_ai)
+        ):
+            issues.append(
+                '不要原样重复你上一轮的回答'
             )
 
-            normalized_previous = re.sub(
-                r'[\s，。！？、,.!?]+',
-                '',
-                previous_ai
-            )
-
-            if (
-                normalized_current
-                == normalized_previous
-            ):
-                issues.append(
-                    '不要原样重复你上一轮的回答'
-                )
 
         # =================================================
         # LỖI 1: GIÁO VIÊN ĐÓNG VAI HỌC SINH
@@ -1476,6 +1553,7 @@ def generate_dialogue_reply(
                 candidates[-1]
             )
 
+            
             revision_prompt = (
                 system_prompt
                 + '\n【上次回答有问题】\n'
@@ -1487,6 +1565,37 @@ def generate_dialogue_reply(
                 '重新直接回应学生最后一句。'
                 '不要重复错误回答或交换角色。'
             )
+
+            # Sửa riêng lỗi người bán hỏi giá như người mua.
+            if (
+                dialogue_is_selling_scenario(scenario)
+                and re.search(
+                    r'多少钱|什么价格|价格是多少|要多少(?:钱|元)',
+                    previous_answer
+                )
+            ):
+                revision_prompt = (
+                    '你是卖方，学生是买方。\n'
+                    f'场景：{scenario}\n'
+                    '只用卖方的身份回答学生最后一句。'
+                    '价格由你说明，不要反过来问顾客商品的价格。'
+                    '如果顾客只是说想买某件商品，先确认需求，'
+                    '只询问尚未明确的必要信息，例如尺码。'
+                    '如果顾客询问价格，直接回答价格，保持之前的报价。'
+                    '如果顾客已决定购买，确认购买或进入付款步骤。'
+                    '保持之前已确认的商品、颜色、尺码、数量和价格。'
+                    '只输出一到两句自然简单的中文。'
+                )
+
+
+            if short_confirmation:
+                revision_prompt = (
+                    system_prompt
+                    + '\n学生的回答是对上一轮问题的确认。'
+                    '不要重复上一轮问题，也不要重复学生的话。'
+                    '请自然地继续对话，或简短表示你已明白。'
+                )
+
 
             # Luôn giữ câu hỏi thực tế ở cuối.
             request_messages = [{
@@ -1657,6 +1766,27 @@ def generate_dialogue_reply(
                         'source': 'chi_ai',
                         'model': model,
                     }
+
+    # Du phong chi khi AI lap lai cau hoi da duoc xac nhan.
+    if short_confirmation and all(
+        issues == ['不要原样重复你上一轮的回答']
+        for _, issues in candidates
+    ):
+        answer = '好的，我明白了。'
+
+        if not check_response(answer):
+            current_app.logger.warning(
+                'Hoi thoai: dung cau xac nhan du phong.'
+            )
+
+            return {
+                'answer': answer,
+                'intent': 'hoi_thoai',
+                'source': 'chua_co_dap_an',
+                'model': None,
+            }
+
+
 
     # Voi cac tinh huong khac, giu nguyen
     # cach bao loi de khong che giau
@@ -2745,6 +2875,10 @@ def generate_reply(question, settings, previous_messages):
         question, previous_messages
     )
 
+    # Chỉ mở rộng lịch sử để nhận diện tình huống nhập vai.
+    # Giữ nguyên giới hạn xử lý của các chức năng cũ.
+    previous_messages = previous_messages[-20:]
+
     if dialogue_instruction:
         if not outside_sql_enabled(settings):
             return {
@@ -2757,10 +2891,29 @@ def generate_reply(question, settings, previous_messages):
                 'model': None,
             }
 
-        return generate_dialogue_reply(
+        
+        reply = generate_dialogue_reply(
             question, settings,
             previous_messages, dialogue_instruction
         )
+
+        # Chỉ thêm Pinyin khi người học yêu cầu.
+        if dialogue_wants_pinyin(dialogue_instruction):
+            try:
+                pinyin = chinese_sentence_to_pinyin(
+                    reply['answer']
+                )
+
+                if pinyin:
+                    reply['answer'] += '\nPinyin: ' + pinyin
+
+            except Exception:
+                current_app.logger.exception(
+                    'Lỗi tạo Pinyin hội thoại'
+                )
+
+        return reply
+
 
     if is_unclear_question(question):
         return {
@@ -3028,7 +3181,7 @@ def chat_api():
             previous_messages = get_recent_messages(
                 user_id=user_id,
                 conversation_id=conversation_id,
-                limit=20,
+                limit=60,
             )
 
         except (ValueError, TypeError):
