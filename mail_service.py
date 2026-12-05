@@ -1,3 +1,4 @@
+
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -5,7 +6,7 @@ from email.message import EmailMessage
 from flask import current_app
 
 
-def send_reset_email(recipient, reset_url):
+def send_reset_email(recipient, otp):
     config = current_app.config
 
     username = config["MAIL_USERNAME"]
@@ -21,19 +22,26 @@ def send_reset_email(recipient, reset_url):
         )
 
     message = EmailMessage()
-    message["Subject"] = "Mộc Hán - Đặt lại mật khẩu"
+
+    message["Subject"] = (
+        "Mã xác thực đặt lại mật khẩu - Mộc Hán"
+    )
+
     message["From"] = username
     message["To"] = recipient
 
     message.set_content(
         "Xin chào,\n\n"
-        "Mộc Hán nhận được yêu cầu đặt lại mật khẩu tài khoản của bạn.\n\n"
-        "Mở liên kết sau để tạo mật khẩu mới:\n"
-        f"{reset_url}\n\n"
-        "Liên kết có hiệu lực 15 phút và chỉ sử dụng được một lần.\n"
-        "Nếu bạn không yêu cầu, hãy bỏ qua email này. "
-        "Mật khẩu hiện tại của bạn vẫn giữ nguyên.\n\n"
-        "Mộc Hán"
+        "Bạn đã yêu cầu đặt lại mật khẩu tài khoản "
+        "trên hệ thống học tiếng Trung Mộc Hán.\n\n"
+        f"Mã xác thực: {otp}\n\n"
+        "Mã chỉ được sử dụng một lần và hết hạn sau 10 phút.\n"
+        "Vui lòng không chia sẻ mã với người khác.\n\n"
+        "Nếu bạn không yêu cầu đặt lại mật khẩu, "
+        "hãy bỏ qua email này.\n"
+        "Mật khẩu hiện tại của bạn vẫn được giữ nguyên.\n\n"
+        "Trân trọng,\n"
+        "Hệ thống học tiếng Trung Mộc Hán"
     )
 
     with smtplib.SMTP(
@@ -42,7 +50,9 @@ def send_reset_email(recipient, reset_url):
         timeout=20,
     ) as smtp:
         smtp.ehlo()
-        smtp.starttls(context=ssl.create_default_context())
+        smtp.starttls(
+            context=ssl.create_default_context()
+        )
         smtp.ehlo()
         smtp.login(username, password)
         smtp.send_message(message)

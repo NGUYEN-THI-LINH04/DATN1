@@ -1,8 +1,10 @@
 import re
 from contextlib import closing
 import hashlib
+import hmac
 import secrets
 import smtplib
+import time
 
 from mail_service import send_reset_email
 import pyodbc
@@ -318,27 +320,51 @@ def logout():
     session.clear()
     return redirect(url_for("auth.login"))
 
+
 RESET_REQUEST_MESSAGE = (
-    "Nếu email thuộc tài khoản đang hoạt động, hệ thống sẽ gửi "
-    "hướng dẫn đặt lại mật khẩu. Bạn hãy kiểm tra hộp thư và thư rác. "
-    "Nếu vừa yêu cầu, vui lòng chờ ít nhất 1 phút trước khi thử lại."
+    "Nếu tài khoản đủ điều kiện, mã xác thực đã được "
+    "gửi đến email. Vui lòng kiểm tra cả thư rác."
 )
 
-
-def reset_token_hash(token):
-    """Token gốc nằm trong email; SQL chỉ lưu bản băm 32 byte."""
-    if re.fullmatch(r"[A-Za-z0-9_-]{43}", token) is None:
-        return None
-
-    return hashlib.sha256(token.encode("utf-8")).digest()
+OTP_EXPIRE_MINUTES = 10
+OTP_RESEND_SECONDS = 60
+OTP_MAX_REQUESTS_PER_HOUR = 5
+OTP_MAX_ATTEMPTS = 5
 
 
-def issue_reset_token(email):
-    """Tạo mã với giới hạn 1 lần/phút và tối đa 5 lần/giờ/tài khoản."""
+def reset_otp_hash(account_id, otp, salt):
+    """Băm OTP bằng khóa bí mật của ứng dụng."""
+
+    key = current_app.secret_key
+
+    if not key:
+        raise RuntimeError("Chua cau hinh SECRET_KEY.")
+
+    if isinstance(key, str):
+        key = key.encode("utf-8")
+
+    data = (
+        b"moc-han-reset-otp-v1:"
+        + str(account_id).encode("ascii")
+        + b":"
+        + bytes(salt)
+        + b":"
+        + otp.encode("ascii")
+    )
+
+    return hmac.new(
+        key,
+        data,
+        hashlib.sha256,
+    ).digest()
+
+
+def issue_reset_otp(email):
+    """Tạo OTP và giới hạn số lần gửi."""
+
     with closing(get_connection()) as connection:
         with closing(connection.cursor()) as cursor:
-            # Khóa hàng tài khoản trong giao dịch để các yêu cầu đồng thời
-            # không vượt qua giới hạn tạo mã.
+
             cursor.execute(
                 """
                 SELECT MaNguoiDung, ThuDienTu
@@ -348,6 +374,7 @@ def issue_reset_token(email):
                 """,
                 (email,),
             )
+
             account = cursor.fetchone()
 
             if account is None:
@@ -355,6 +382,7 @@ def issue_reset_token(email):
 
             account_id, recipient = account
 
+            # Kiểm tra số lần yêu cầu mã.
             cursor.execute(
                 """
                 SELECT
@@ -363,7 +391,8 @@ def issue_reset_token(email):
                         SUM(
                             CASE
                                 WHEN NgayTao > DATEADD(
-                                    SECOND, -60, SYSUTCDATETIME()
+                                    SECOND, -60,
+                                    SYSUTCDATETIME()
                                 )
                                 THEN 1 ELSE 0
                             END
@@ -372,114 +401,182 @@ def issue_reset_token(email):
                     )
                 FROM dbo.MaDatLaiMatKhau
                 WHERE MaNguoiDung = ?
-                  AND NgayTao > DATEADD(HOUR, -1, SYSUTCDATETIME());
+                  AND NgayTao > DATEADD(
+                      HOUR, -1, SYSUTCDATETIME()
+                  );
                 """,
                 (account_id,),
             )
+
             hourly_count, recent_count = cursor.fetchone()
 
-            if hourly_count >= 5 or recent_count > 0:
+            if (
+                hourly_count >= OTP_MAX_REQUESTS_PER_HOUR
+                or recent_count > 0
+            ):
                 return None
 
-            token = secrets.token_urlsafe(32)
-            token_hash = reset_token_hash(token)
+            # Tạo mã ngẫu nhiên gồm đúng 6 chữ số.
+            otp = f"{secrets.randbelow(1000000):06d}"
 
+            salt = secrets.token_bytes(16)
+
+            otp_hash = reset_otp_hash(
+                account_id, otp, salt
+            )
+
+            # Vô hiệu hóa các mã cũ.
+            cursor.execute(
+                """
+                UPDATE dbo.MaDatLaiMatKhau
+                SET NgaySuDung = SYSUTCDATETIME()
+                WHERE MaNguoiDung = ?
+                  AND NgaySuDung IS NULL;
+                """,
+                (account_id,),
+            )
+
+            # Chỉ lưu bản băm của OTP vào SQL Server.
             cursor.execute(
                 """
                 INSERT INTO dbo.MaDatLaiMatKhau
-                    (
-                        MaNguoiDung,
-                        MaBaoMatBam,
-                        NgayHetHan,
-                        NgayTao
-                    )
+                (
+                    MaNguoiDung,
+                    MaBaoMatBam,
+                    MuoiOTP,
+                    NgayHetHan,
+                    NgayTao,
+                    SoLanNhapSai
+                )
                 VALUES
-                    (
-                        ?,
-                        ?,
-                        DATEADD(MINUTE, 15, SYSUTCDATETIME()),
+                (
+                    ?, ?, ?,
+                    DATEADD(
+                        MINUTE, ?,
                         SYSUTCDATETIME()
-                    );
+                    ),
+                    SYSUTCDATETIME(),
+                    0
+                );
                 """,
-                (account_id, token_hash),
+                (
+                    account_id,
+                    otp_hash,
+                    salt,
+                    OTP_EXPIRE_MINUTES,
+                ),
             )
 
         connection.commit()
 
-    return recipient, token
+    return recipient, otp
 
 
-def reset_link_is_valid(token_hash):
+def update_password_with_otp(email, otp, password):
+    """Xác thực OTP và cập nhật mật khẩu."""
+
     with closing(get_connection()) as connection:
         with closing(connection.cursor()) as cursor:
-            cursor.execute(
-                """
-                SELECT TOP (1) m.MaDatLai
-                FROM dbo.MaDatLaiMatKhau AS m
-                INNER JOIN dbo.NguoiDung AS n
-                    ON n.MaNguoiDung = m.MaNguoiDung
-                WHERE m.MaBaoMatBam = ?
-                  AND m.NgaySuDung IS NULL
-                  AND m.NgayHetHan > SYSUTCDATETIME()
-                  AND n.DangHoatDong = 1;
-                """,
-                (token_hash,),
-            )
 
-            return cursor.fetchone() is not None
-
-
-def update_password_with_token(token_hash, password_hash):
-    """Đổi mật khẩu và vô hiệu hóa các mã trong cùng một giao dịch."""
-    with closing(get_connection()) as connection:
-        with closing(connection.cursor()) as cursor:
-            cursor.execute(
-                """
-                SELECT MaNguoiDung
-                FROM dbo.MaDatLaiMatKhau
-                WHERE MaBaoMatBam = ?;
-                """,
-                (token_hash,),
-            )
-            token_row = cursor.fetchone()
-
-            if token_row is None:
-                return False
-
-            account_id = token_row[0]
-
-            # Các lần đổi mật khẩu của cùng người học được xử lý tuần tự.
+            # Khóa tài khoản trong giao dịch.
             cursor.execute(
                 """
                 SELECT MaNguoiDung
                 FROM dbo.NguoiDung WITH (UPDLOCK, ROWLOCK)
-                WHERE MaNguoiDung = ?
+                WHERE ThuDienTu = ?
                   AND DangHoatDong = 1;
+                """,
+                (email,),
+            )
+
+            account = cursor.fetchone()
+
+            if account is None:
+                return False
+
+            account_id = account[0]
+
+            # Lấy mã OTP mới nhất còn hiệu lực.
+            cursor.execute(
+                """
+                SELECT TOP (1)
+                    MaDatLai,
+                    MaBaoMatBam,
+                    MuoiOTP,
+                    SoLanNhapSai
+                FROM dbo.MaDatLaiMatKhau
+                WHERE MaNguoiDung = ?
+                  AND MuoiOTP IS NOT NULL
+                  AND NgaySuDung IS NULL
+                  AND NgayHetHan > SYSUTCDATETIME()
+                ORDER BY NgayTao DESC, MaDatLai DESC;
                 """,
                 (account_id,),
             )
 
-            if cursor.fetchone() is None:
+            row = cursor.fetchone()
+
+            if row is None:
                 return False
 
-            # Kiểm tra lại ngay khi cập nhật:
-            # mã phải chưa dùng và vẫn còn hạn.
+            reset_id, stored_hash, salt, attempts = row
+
+            if attempts >= OTP_MAX_ATTEMPTS:
+                return False
+
+            submitted_hash = reset_otp_hash(
+                account_id, otp, salt
+            )
+
+            # Kiểm tra mã xác thực.
+            if not hmac.compare_digest(
+                bytes(stored_hash),
+                submitted_hash,
+            ):
+
+                # Tăng số lần nhập sai.
+                # Vô hiệu hóa mã khi nhập sai đủ 5 lần.
+                cursor.execute(
+                    """
+                    UPDATE dbo.MaDatLaiMatKhau
+                    SET SoLanNhapSai = SoLanNhapSai + 1,
+                        NgaySuDung = CASE
+                            WHEN SoLanNhapSai + 1 >= ?
+                            THEN SYSUTCDATETIME()
+                            ELSE NgaySuDung
+                        END
+                    WHERE MaDatLai = ?;
+                    """,
+                    (OTP_MAX_ATTEMPTS, reset_id),
+                )
+
+                connection.commit()
+
+                return False
+
+            # Băm mật khẩu mới bằng cơ chế hiện tại.
+            password_hash = generate_password_hash(
+                password
+            )
+
+            # Kiểm tra lại thời hạn trước khi sử dụng.
             cursor.execute(
                 """
                 UPDATE dbo.MaDatLaiMatKhau
                 SET NgaySuDung = SYSUTCDATETIME()
                 OUTPUT INSERTED.MaDatLai
-                WHERE MaBaoMatBam = ?
-                  AND MaNguoiDung = ?
+                WHERE MaDatLai = ?
                   AND NgaySuDung IS NULL
-                  AND NgayHetHan > SYSUTCDATETIME();
+                  AND NgayHetHan > SYSUTCDATETIME()
+                  AND SoLanNhapSai < ?;
                 """,
-                (token_hash, account_id),
+                (reset_id, OTP_MAX_ATTEMPTS),
             )
 
             if cursor.fetchone() is None:
                 return False
 
+            # Cập nhật mật khẩu tài khoản.
             cursor.execute(
                 """
                 UPDATE dbo.NguoiDung
@@ -489,7 +586,7 @@ def update_password_with_token(token_hash, password_hash):
                 (password_hash, account_id),
             )
 
-            # Đổi thành công thì mọi liên kết cũ của người học hết hiệu lực.
+            # Vô hiệu hóa mọi mã còn lại.
             cursor.execute(
                 """
                 UPDATE dbo.MaDatLaiMatKhau
@@ -505,32 +602,61 @@ def update_password_with_token(token_hash, password_hash):
     return True
 
 
-@auth_bp.route("/quen-mat-khau", methods=["GET", "POST"])
+@auth_bp.route(
+    "/quen-mat-khau",
+    methods=["GET", "POST"]
+)
 def forgot_password():
+
     if request.method == "POST":
-        email = request.form.get("email", "").strip().lower()
+
+        email = request.form.get(
+            "email", ""
+        ).strip().lower()
 
         if not valid_email(email):
-            flash("Bạn hãy nhập email hợp lệ.", "error")
-            return redirect(
-                url_for("auth.forgot_password"),
-                code=303
+
+            flash(
+                "Bạn hãy nhập email hợp lệ.",
+                "error"
             )
 
+            return redirect(
+                url_for("auth.forgot_password"),
+                code=303,
+            )
+
+        now = int(time.time())
+
+        # Kiểm tra thời gian chờ gửi lại mã.
+        if now < session.get("reset_send_until", 0):
+
+            flash(
+                "Vui lòng chờ 60 giây trước khi gửi lại mã.",
+                "info",
+            )
+
+            return redirect(
+                url_for("auth.forgot_password"),
+                code=303,
+            )
+
+        # Lưu email đang yêu cầu đặt lại mật khẩu.
+        session["reset_email"] = email
+
+        session["reset_send_until"] = (
+            now + OTP_RESEND_SECONDS
+        )
+
         try:
-            issued = issue_reset_token(email)
+
+            issued = issue_reset_otp(email)
 
             if issued is not None:
-                recipient, token = issued
 
-                # Dùng địa chỉ cấu hình cố định, không lấy tên miền
-                # từ thông tin gửi lên của trình duyệt.
-                reset_url = (
-                    current_app.config["APP_BASE_URL"]
-                    + url_for("auth.reset_password", token=token)
-                )
+                recipient, otp = issued
 
-                send_reset_email(recipient, reset_url)
+                send_reset_email(recipient, otp)
 
         except (
             pyodbc.Error,
@@ -538,89 +664,147 @@ def forgot_password():
             OSError,
             RuntimeError,
         ) as error:
-            # Không ghi mật khẩu, email hay token vào log.
+
             current_app.logger.error(
-                "Khong xu ly duoc yeu cau dat lai mat khau: %s",
+                "Khong gui duoc ma OTP: %s",
                 type(error).__name__,
             )
 
-        # Cùng thông báo cho email tồn tại và không tồn tại.
+        # Không tiết lộ email có tồn tại hay không.
         flash(RESET_REQUEST_MESSAGE, "info")
-        return redirect(url_for("auth.forgot_password"), code=303)
 
-    return render_template("auth/forgot_password.html")
-
-
-@auth_bp.route("/dat-lai-mat-khau", methods=["GET", "POST"])
-def reset_password():
-    token = request.args.get("token", "")
-    token_hash = reset_token_hash(token)
-
-    valid_link = False
-
-    try:
-        if token_hash is not None:
-            valid_link = reset_link_is_valid(token_hash)
-    except pyodbc.Error:
-        abort(503, description="Database tạm thời không truy cập được.")
-
-    if not valid_link:
-        return render_template(
-            "auth/reset_password.html",
-            valid_link=False,
-            token="",
-        ), 400
-
-    if request.method == "POST":
-        password = request.form.get("password", "")
-        confirm_password = request.form.get("confirm_password", "")
-
-        error = None
-
-        if not 8 <= len(password) <= 128:
-            error = "Mật khẩu cần từ 8 đến 128 ký tự."
-        elif password != confirm_password:
-            error = "Mật khẩu nhập lại không khớp."
-
-        if error is not None:
-            flash(error, "error")
-            return render_template(
-                "auth/reset_password.html",
-                valid_link=True,
-                token=token,
-            ), 400
-
-        password_hash = generate_password_hash(password)
-
-        try:
-            updated = update_password_with_token(
-                token_hash,
-                password_hash,
-            )
-        except pyodbc.Error:
-            current_app.logger.error("Loi SQL khi dat lai mat khau.")
-            abort(503, description="Chưa thể cập nhật mật khẩu. Hãy thử lại.")
-
-        if not updated:
-            return render_template(
-                "auth/reset_password.html",
-                valid_link=False,
-                token="",
-            ), 400
-
-        session.clear()
-        flash(
-            "Đặt lại mật khẩu thành công. Hãy đăng nhập bằng mật khẩu mới.",
-            "success",
+        return redirect(
+            url_for("auth.forgot_password"),
+            code=303,
         )
-        return redirect(url_for("auth.login"))
 
-    return render_template(
-        "auth/reset_password.html",
-        valid_link=True,
-        token=token,
+    retry_after = max(
+        0,
+        int(session.get("reset_send_until", 0))
+        - int(time.time()),
     )
 
+    return render_template(
+        "auth/forgot_password.html",
+        reset_email=session.get("reset_email", ""),
+        retry_after=retry_after,
+    )
+
+
+@auth_bp.route(
+    "/dat-lai-mat-khau",
+    methods=["GET", "POST"]
+)
+def reset_password():
+
+    if request.method == "GET":
+
+        return redirect(
+            url_for("auth.forgot_password")
+        )
+
+    email = session.get("reset_email", "")
+
+    otp = request.form.get(
+        "otp", ""
+    ).strip()
+
+    password = request.form.get(
+        "password", ""
+    )
+
+    confirm_password = request.form.get(
+        "confirm_password", ""
+    )
+
+    error = None
+
+    # Kiểm tra dữ liệu đầu vào.
+    if not valid_email(email):
+
+        error = (
+            "Bạn cần yêu cầu mã xác thực trước."
+        )
+
+    elif re.fullmatch(r"[0-9]{6}", otp) is None:
+
+        error = (
+            "Mã xác thực phải gồm đúng 6 chữ số."
+        )
+
+    elif not 8 <= len(password) <= 128:
+
+        error = (
+            "Mật khẩu cần từ 8 đến 128 ký tự."
+        )
+
+    elif password != confirm_password:
+
+        error = (
+            "Mật khẩu nhập lại không khớp."
+        )
+
+    if error is not None:
+
+        flash(error, "error")
+
+        return redirect(
+            url_for("auth.forgot_password"),
+            code=303,
+        )
+
+    try:
+
+        updated = update_password_with_otp(
+            email,
+            otp,
+            password,
+        )
+
+    except (pyodbc.Error, RuntimeError):
+
+        current_app.logger.error(
+            "Loi khi dat lai mat khau bang OTP."
+        )
+
+        flash(
+            "Chưa thể cập nhật mật khẩu. "
+            "Bạn hãy thử lại sau.",
+            "error",
+        )
+
+        return redirect(
+            url_for("auth.forgot_password"),
+            code=303,
+        )
+
+    if not updated:
+
+        flash(
+            "Mã xác thực không đúng, đã hết hạn "
+            "hoặc đã vượt quá số lần nhập cho phép. "
+            "Bạn có thể yêu cầu mã mới.",
+            "error",
+        )
+
+        return redirect(
+            url_for("auth.forgot_password"),
+            code=303,
+        )
+
+    # Xóa phiên hiện tại, yêu cầu đăng nhập lại.
+    session.clear()
+
+    flash(
+        "Đặt lại mật khẩu thành công. "
+        "Hãy đăng nhập bằng mật khẩu mới.",
+        "success",
+    )
+
+    return redirect(
+        url_for("auth.login"),
+        code=303,
+    )
 
 @auth_bp.after_app_request
 def protect_password_pages(response):
