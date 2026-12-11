@@ -6,6 +6,7 @@ from contextlib import closing
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from matplotlib import text
 import pyodbc
 from flask import (
     Blueprint, abort, current_app, g, jsonify,
@@ -335,11 +336,14 @@ def build_dialogue_prompt(dialogue_instruction, question):
         '8. 用简单、自然的简体中文，'
         '优先用HSK1-HSK2常见词；每次一到两句。\n'
 
-        '9. 不要解释角色设定、翻译或拼音，'
-        '不要说自己在检查错误。\n'
+        '9. 只能使用简体中文回答，'
+        '绝对不能混入越南语或英语单词。\n'
 
-        '10. 不一定每次都提问，'
-        '回答完也可以自然继续当前活动。'
+        '10. 不要输出越南语翻译，'
+        '不要输出拼音，拼音由系统单独生成。\n'
+
+        '11. 每次回答一到两句，'
+        '保持自然、简单，符合当前角色。\n'
     )
 
     # Khi người học hỏi giá, AI phải trả lời trực tiếp.
@@ -1400,7 +1404,12 @@ def generate_dialogue_reply(
             or not HANZI_PATTERN.search(text)
         ):
             return ['没有有效的中文回答']
-
+        # Không cho phép tiếng Việt hoặc tiếng Anh
+# xen lẫn trong câu hội thoại tiếng Trung.
+        if re.search(r'[A-Za-zÀ-ỹ]', text):
+            issues.append(
+        '只能使用简体中文回答，不能混入越南语或英语'
+        )
         # Không sao chép nguyên lời người học.
         if is_dialogue_echo(
             current_question,
@@ -1538,12 +1547,12 @@ def generate_dialogue_reply(
     # 12. GỌI QWEN3 VÀ SỬA LỖI KHI CẦN
     #
     # Bình thường chỉ gọi một lần.
-    # Nếu có lỗi thì thử lại tối đa hai lần.
+    # Nếu có lỗi thì thử lại tối đa sáu lần.
     # =====================================================
 
     candidates = []
 
-    for attempt in range(3):
+    for attempt in range(7):
 
         request_messages = messages
 
@@ -2897,20 +2906,20 @@ def generate_reply(question, settings, previous_messages):
             previous_messages, dialogue_instruction
         )
 
-        # Chỉ thêm Pinyin khi người học yêu cầu.
-        if dialogue_wants_pinyin(dialogue_instruction):
-            try:
-                pinyin = chinese_sentence_to_pinyin(
-                    reply['answer']
-                )
+        
+        # Luôn bổ sung Pinyin cho hội thoại nhập vai.
+        try:
+            pinyin = chinese_sentence_to_pinyin(
+                reply['answer']
+            )
 
-                if pinyin:
-                    reply['answer'] += '\nPinyin: ' + pinyin
+            if pinyin:
+                reply['answer'] += '\nPinyin: ' + pinyin
 
-            except Exception:
-                current_app.logger.exception(
-                    'Lỗi tạo Pinyin hội thoại'
-                )
+        except Exception:
+            current_app.logger.exception(
+                'Lỗi tạo Pinyin hội thoại'
+            )
 
         return reply
 
